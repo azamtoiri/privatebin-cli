@@ -60,6 +60,7 @@ pbcli notes.txt
 | `--config` | | см. ниже | Путь к файлу конфигурации |
 | `--json` | | `false` | Вывести результат в JSON |
 | `--copy` | `-c` | `false` | Скопировать ссылку в буфер обмена |
+| `--proxy` | | — | Прокси: `http://host:port` или `socks5://host:port` |
 | `--version` | | | Версия |
 | `--help` | `-h` | | Справка |
 
@@ -168,6 +169,7 @@ format: txt
 burn: false
 size_limit: 10MiB
 timeout: 30s
+proxy: socks5://127.0.0.1:1080
 ```
 
 `burn: true` в конфиге можно отключить для одного запуска через `--burn=false`.
@@ -179,8 +181,26 @@ timeout: 30s
 | `PBCLI_URL` | `url` |
 | `PBCLI_DURATION` | `duration` |
 | `PBCLI_FORMAT` | `format` |
+| `PBCLI_PROXY` | `proxy` |
 | `PBCLI_PASSWORD` | пароль (только через env) |
 | `PBCLI_CONFIG` | путь к конфигу |
+
+### Прокси
+
+```sh
+pbcli notes.txt --proxy http://proxy.corp.local:3128
+pbcli notes.txt --proxy socks5://127.0.0.1:9050          # Tor
+PBCLI_PROXY=socks5://user:pass@10.0.0.1:1080 pbcli notes.txt
+```
+
+- Формат: `<http|socks5>://[user:password@]host:port`; порт обязателен,
+  путь/query не допускаются. Спецсимволы в логине/пароле — percent-encoding.
+- Если `proxy` задан (флаг / `PBCLI_PROXY` / конфиг), он используется для всех
+  запросов, а `HTTPS_PROXY` / `NO_PROXY` игнорируются. Иначе работают стандартные
+  `HTTPS_PROXY` / `NO_PROXY`. Пустое значение (`--proxy ""`) = «не задано».
+- С `socks5://` имя хоста инстанса резолвит прокси, а не локальный DNS (нет DNS-утечек).
+- Пароль прокси никогда не выводится в ошибках. В `config.yaml` он хранится
+  открытым текстом — лучше `PBCLI_PROXY` или права `0600` на файл.
 
 ## Ограничения
 

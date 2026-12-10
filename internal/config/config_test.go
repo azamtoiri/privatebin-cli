@@ -113,3 +113,92 @@ func TestParseSize(t *testing.T) {
 		}
 	}
 }
+
+func TestParseProxy(t *testing.T) {
+	valid := []string{
+		"http://proxy.local:3128",
+		"socks5://127.0.0.1:1080",
+		"socks5://user:pass@10.0.0.1:1080",
+		"http://user:p%40ss@[::1]:8080",
+	}
+	for _, v := range valid {
+		if _, err := ParseProxy(v); err != nil {
+			t.Errorf("ParseProxy(%q) = %v, want ok", v, err)
+		}
+	}
+
+	invalid := []struct{ in, reason string }{
+		{"https://proxy.local:3128", "unsupported scheme"},
+		{"socks4://proxy.local:1080", "unsupported scheme"},
+		{"proxy.local:3128", "missing scheme"},
+		{"127.0.0.1:1080", "missing scheme"},
+		{"http://proxy.local", "missing port"},
+		{"http://proxy.local:0", "invalid port"},
+		{"http://proxy.local:99999", "invalid port"},
+		{"http://:3128", "missing host"},
+		{"http://proxy.local:3128/path", "not allowed"},
+		{"http://proxy.local:3128?x=1", "not allowed"},
+		{"http://proxy.local:3128#f", "not allowed"},
+		{"http://u:secret@proxy local:3128", "malformed"},
+		{"::::", "missing scheme"},
+	}
+	for _, c := range invalid {
+		_, err := ParseProxy(c.in)
+		if err == nil || !strings.Contains(err.Error(), c.reason) {
+			t.Errorf("ParseProxy(%q) = %v, want error containing %q", c.in, err, c.reason)
+			continue
+		}
+		if strings.Contains(err.Error(), "secret") {
+			t.Errorf("ParseProxy(%q) leaks password: %v", c.in, err)
+		}
+	}
+}
+
+func TestRedactProxy(t *testing.T) {
+	cases := map[string]string{
+		"socks5://user:secret@host:1080":   "socks5://user:xxxxx@host:1080",
+		"http://host:3128":                 "http://host:3128",
+		"http://u:secret@bad host:1":       "http://u:xxxxx@bad host:1",
+		"u:secret@bad host:1":              "u:xxxxx@bad host:1",
+		"http://user:secret@host:3128/x?q": "http://user:xxxxx@host:3128/x?q",
+	}
+	for in, want := range cases {
+		if got := RedactProxy(in); got != want {
+			t.Errorf("RedactProxy(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestProxyPrecedence(t *testing.T) {
+	cfg := writeConfig(t, "proxy: http://file.local:3128\n")
+
+	s, err := Load(cfg, envMap(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Proxy != "http://file.local:3128" {
+		t.Errorf("file proxy = %q", s.Proxy)
+	}
+
+	s, err = Load(cfg, envMap(map[string]string{EnvProxy: "socks5://env.local:1080"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Proxy != "socks5://env.local:1080" {
+		t.Errorf("env proxy = %q", s.Proxy)
+	}
+
+	empty := writeConfig(t, "proxy: \"\"\n")
+	s, err = Load(empty, envMap(nil))
+	if err != nil || s.Proxy != "" {
+		t.Errorf("empty config proxy: %+v, %v", s, err)
+	}
+}
+
+func TestInvalidProxyInConfigIsRedacted(t *testing.T) {
+	cfg := writeConfig(t, "proxy: https://user:secret@host:3128\n")
+	_, err := Load(cfg, envMap(nil))
+	if err == nil || !strings.Contains(err.Error(), `key "proxy"`) || strings.Contains(err.Error(), "secret") {
+		t.Errorf("err = %v", err)
+	}
+}

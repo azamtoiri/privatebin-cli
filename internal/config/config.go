@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -27,6 +28,8 @@ type Settings struct {
 	Burn      bool
 	SizeLimit int64
 	Timeout   time.Duration
+	// Proxy is the raw proxy URL; "" means not set (use HTTPS_PROXY & co).
+	Proxy string
 }
 
 // Defaults returns the built-in defaults.
@@ -48,6 +51,7 @@ const (
 	EnvFormat   = "PBCLI_FORMAT"
 	EnvPassword = "PBCLI_PASSWORD"
 	EnvConfig   = "PBCLI_CONFIG"
+	EnvProxy    = "PBCLI_PROXY"
 )
 
 type fileConfig struct {
@@ -57,6 +61,7 @@ type fileConfig struct {
 	Burn      *bool   `yaml:"burn"`
 	SizeLimit *string `yaml:"size_limit"`
 	Timeout   *string `yaml:"timeout"`
+	Proxy     *string `yaml:"proxy"`
 }
 
 // Load returns defaults overlaid by the config file and then env vars.
@@ -87,6 +92,9 @@ func Load(flagPath string, getenv func(string) string) (Settings, error) {
 	}
 	if v := getenv(EnvFormat); v != "" {
 		s.Format = v
+	}
+	if v := getenv(EnvProxy); v != "" {
+		s.Proxy = v
 	}
 	return s, nil
 }
@@ -162,7 +170,67 @@ func applyFile(s *Settings, path string, explicit bool) error {
 		}
 		s.Timeout = d
 	}
+	if fc.Proxy != nil && *fc.Proxy != "" {
+		if _, err := ParseProxy(*fc.Proxy); err != nil {
+			return bad("proxy", err)
+		}
+		s.Proxy = *fc.Proxy
+	}
 	return nil
+}
+
+// ParseProxy validates a proxy URL of the form scheme://[user:password@]host:port
+// where scheme is http or socks5. Errors never contain the proxy password.
+func ParseProxy(raw string) (*url.URL, error) {
+	invalid := func(reason string) error {
+		return fmt.Errorf("invalid proxy %q: %s", RedactProxy(raw), reason)
+	}
+	if !strings.Contains(raw, "://") {
+		return nil, invalid("missing scheme (allowed: http://, socks5://)")
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		// url.Parse errors quote the raw input, which may hold the password.
+		return nil, invalid("malformed URL")
+	}
+	switch u.Scheme {
+	case "http", "socks5":
+	default:
+		return nil, invalid(fmt.Sprintf("unsupported scheme %q (allowed: http://, socks5://)", u.Scheme))
+	}
+	if u.Opaque != "" || u.Hostname() == "" {
+		return nil, invalid("missing host")
+	}
+	port := u.Port()
+	if port == "" {
+		return nil, invalid("missing port")
+	}
+	if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
+		return nil, invalid("invalid port")
+	}
+	if u.Path != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return nil, invalid("path, query and fragment are not allowed")
+	}
+	return u, nil
+}
+
+// RedactProxy hides the password in a proxy URL, even an unparsable one.
+func RedactProxy(raw string) string {
+	// Opaque URLs ("user:pass@host:1" parses as scheme "user") are not
+	// redacted by url.URL.Redacted, so they take the manual path.
+	if u, err := url.Parse(raw); err == nil && u.Opaque == "" {
+		return u.Redacted()
+	}
+	at := strings.LastIndex(raw, "@")
+	if at < 0 {
+		return raw
+	}
+	start := 0
+	if i := strings.Index(raw, "://"); i >= 0 && i < at {
+		start = i + len("://")
+	}
+	user, _, _ := strings.Cut(raw[start:at], ":")
+	return raw[:start] + user + ":xxxxx" + raw[at:]
 }
 
 var sizeUnits = []struct {

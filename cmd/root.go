@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 
 	"github.com/spf13/cobra"
@@ -52,6 +53,7 @@ type options struct {
 	configPath     string
 	json           bool
 	copy           bool
+	proxy          string
 }
 
 func newRootCmd(e *env) *cobra.Command {
@@ -68,7 +70,11 @@ The share URL is printed to stdout; the delete URL is printed to stderr.
 Password sources: --password (visible in shell history and ps), --password-prompt,
 or the PBCLI_PASSWORD env var. The password is never read from the config file.
 
-Settings precedence: flag > env (PBCLI_URL, PBCLI_DURATION, PBCLI_FORMAT) >
+Proxy: --proxy / PBCLI_PROXY / config "proxy" (http://host:port or
+socks5://host:port, optional user:password@). Without it, HTTPS_PROXY and
+NO_PROXY are honored. With socks5 the proxy resolves the instance hostname.
+
+Settings precedence: flag > env (PBCLI_URL, PBCLI_DURATION, PBCLI_FORMAT, PBCLI_PROXY) >
 config file (--config, $PBCLI_CONFIG, $XDG_CONFIG_HOME/pbcli/config.yaml or
 ~/.config/pbcli/config.yaml) > built-in default.`,
 		Example: `  pbcli notes.txt
@@ -80,6 +86,7 @@ config file (--config, $PBCLI_CONFIG, $XDG_CONFIG_HOME/pbcli/config.yaml or
   pbcli notes.txt -c
   pbcli - < secret.txt
   pbcli secret.txt --url https://paste.example.com/
+  pbcli notes.txt --proxy socks5://127.0.0.1:9050
   pbcli notes.txt --json | jq -r .url`,
 		Args:          cobra.MaximumNArgs(1),
 		Version:       version,
@@ -104,6 +111,7 @@ config file (--config, $PBCLI_CONFIG, $XDG_CONFIG_HOME/pbcli/config.yaml or
 	f.StringVar(&o.configPath, "config", "", "path to config file")
 	f.BoolVar(&o.json, "json", false, "print result as JSON")
 	f.BoolVarP(&o.copy, "copy", "c", false, "copy the share URL to the clipboard")
+	f.StringVar(&o.proxy, "proxy", "", "proxy URL: http://host:port or socks5://host:port")
 	return cmd
 }
 
@@ -126,6 +134,9 @@ func run(cmd *cobra.Command, e *env, o *options, args []string) error {
 	if flags.Changed("burn") {
 		settings.Burn = o.burn
 	}
+	if flags.Changed("proxy") && o.proxy != "" {
+		settings.Proxy = o.proxy
+	}
 
 	baseURL, err := privatebin.NormalizeBaseURL(settings.URL)
 	if err != nil {
@@ -137,6 +148,12 @@ func run(cmd *cobra.Command, e *env, o *options, args []string) error {
 	}
 	if err := privatebin.ValidateFormat(settings.Format); err != nil {
 		return err
+	}
+	var proxyURL *url.URL
+	if settings.Proxy != "" {
+		if proxyURL, err = config.ParseProxy(settings.Proxy); err != nil {
+			return err
+		}
 	}
 
 	var file string
@@ -164,9 +181,13 @@ func run(cmd *cobra.Command, e *env, o *options, args []string) error {
 		return err
 	}
 
+	transport := e.transport
+	if transport == nil && proxyURL != nil {
+		transport = newProxyTransport(proxyURL)
+	}
 	client := &privatebin.Client{
 		BaseURL: baseURL,
-		HTTP:    &http.Client{Timeout: settings.Timeout, Transport: e.transport},
+		HTTP:    &http.Client{Timeout: settings.Timeout, Transport: transport},
 	}
 	res, err := client.Create(context.Background(), privatebin.Paste{
 		Content:   src.Content,
@@ -175,6 +196,10 @@ func run(cmd *cobra.Command, e *env, o *options, args []string) error {
 		Formatter: formatter,
 		Burn:      settings.Burn,
 	})
+	var pe *proxyError
+	if errors.As(err, &pe) {
+		return &privatebin.NetworkError{Err: fmt.Errorf("proxy %s: %w", proxyURL.Redacted(), pe.err)}
+	}
 	if err != nil {
 		return err
 	}
