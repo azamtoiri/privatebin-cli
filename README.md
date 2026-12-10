@@ -10,10 +10,24 @@ PrivateBin — zero-knowledge pastebin: сервер хранит только �
 
 ## Установка
 
+### Готовый бинарник
+
+Скачайте архив под свою ОС со страницы
+[Releases](https://github.com/azamtoiri/privatebin-cli/releases) (Linux, macOS,
+Windows; amd64 и arm64), распакуйте и положите `pbcli` в каталог из `$PATH`.
+Контрольные суммы — в `checksums.txt`.
+
+```sh
+tar -xzf pbcli_0.0.1_linux_amd64.tar.gz pbcli
+mv pbcli ~/.local/bin/
+```
+
+### Из исходников
+
 Нужен Go 1.27+.
 
 ```sh
-git clone <repo-url> privatebin-cli
+git clone https://github.com/azamtoiri/privatebin-cli.git privatebin-cli
 cd privatebin-cli
 go build -o pbcli .
 mv pbcli ~/.local/bin/   # или любой каталог из $PATH
@@ -233,3 +247,19 @@ go build -o pbcli .
 
 - [docs/specs/cli.md](docs/specs/cli.md) — спецификация
 - [docs/adr/](docs/adr/) — архитектурные решения
+
+### CI и релизы
+
+- `.github/workflows/ci.yml` — на push в `main` и PR: gofmt, `go vet`,
+  `go test -race` (Linux, macOS), golangci-lint и пробная сборка релиза
+  (`goreleaser release --snapshot`).
+- `.github/workflows/release.yml` — на push тега `v*` собирает бинарники через
+  GoReleaser (`.goreleaser.yaml`) и публикует GitHub Release с архивами и
+  `checksums.txt`. Версия (`pbcli --version`) берётся из тега.
+
+Выпуск релиза:
+
+```sh
+git tag v0.0.1
+git push origin v0.0.1
+```
